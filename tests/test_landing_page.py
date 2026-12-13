@@ -64,3 +64,12 @@ def test_embed_builder_explains_deployment_ownership_and_reset_behavior():
     assert embed_output < ownership_note < usage_options
     assert "shows the deployment owner’s Spotify activity" in page
     assert "Reset API Defaults" in page
+
+
+def test_embed_builder_exposes_playlist_and_shuffle_options():
+    page = LANDING_PAGE.read_text()
+
+    assert 'name="playlist"' in page
+    assert 'name="shuffle"' in page
+    assert '<dt translate="no">playlist</dt>' in page
+    assert '<dt translate="no">shuffle</dt>' in page

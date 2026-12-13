@@ -161,8 +161,18 @@ HTTP 503. See Spotify's
 | `scan`    | `false` | `false`, `true` |
 | `theme`   | `light` | `light`, `dark`, `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha` |
 | `rainbow` | `false` | `false`, `true` |
+| `playlist`| —       | Public Spotify playlist ID, `spotify:playlist:...` URI, or URL (no API keys required) |
+| `shuffle` | `false` | `false` (rotates every 5 minutes), `true` (random track per request) |
 
 `theme=catppuccin` is available as a shorthand for `theme=catppuccin-mocha`.
+
+### Playlist Mode (No API Keys Required)
+
+You can display songs from any **public** Spotify playlist without `CLIENT_ID`, `CLIENT_SECRET`, or `REFRESH_TOKEN`:
+
+- **Explicit playlist URL/ID:** Pass `?playlist=<id_or_url>` to `/api` and `/api/play` (e.g., `/api?playlist=37i9dQZF1DXcBWIGoYBM5M`). Tracks rotate every 5 minutes by default so `/api/play` opens the displayed track; add `&shuffle=true` for random selection per request.
+- **Automatic fallback:** Set `FALLBACK_PLAYLIST_ID` in your environment variables to fall back to a public playlist whenever live playback credentials are missing, Spotify is unavailable, or nothing is playing.
+- **Static JSON fallback:** Optionally place a `playlist.json` file (or set `PLAYLIST_FILE`) containing `[{"id", "name", "artists", "image_url"}]` entries if you want an offline/zero-network fallback.
 
 ## Keep Your Fork Up To Date
 
