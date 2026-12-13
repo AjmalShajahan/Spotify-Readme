@@ -73,3 +73,4 @@ def test_embed_builder_exposes_playlist_and_shuffle_options():
     assert 'name="shuffle"' in page
     assert '<dt translate="no">playlist</dt>' in page
     assert '<dt translate="no">shuffle</dt>' in page
+    assert page.index('class="output"') < page.index('id="builder-preview"') < page.index('class="snippet"')

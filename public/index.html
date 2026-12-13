@@ -753,6 +753,25 @@
           </form>
 
           <div class="output">
+            <div class="player-stage">
+              <div class="stage-label" aria-hidden="true">
+                <span>Live Preview</span>
+                <span id="builder-mode-label">Now / Recently Played</span>
+              </div>
+              <a class="preview-link" id="builder-preview-link" href="/api/play" aria-label="Open the displayed track on Spotify">
+                <img
+                  class="preview"
+                  id="builder-preview"
+                  src="/api?theme=catppuccin-mocha"
+                  width="495"
+                  height="160"
+                  alt="Configured Spotify README widget preview"
+                />
+              </a>
+              <p class="preview-message" id="builder-preview-message" role="status" aria-live="polite" hidden>
+                The preview could not load. Check this deployment’s Spotify credentials or playlist URL.
+              </p>
+            </div>
             <div class="snippet">
               <pre><code id="markdown" translate="no"></code></pre>
               <button class="copy-button" id="copy" type="button">Copy Markdown</button>
@@ -847,7 +866,12 @@
       const theme = document.querySelector("#theme");
       const playlistInput = document.querySelector("#playlist");
       const preview = document.querySelector("#preview");
+      const previewLink = document.querySelector(".hero .preview-link");
       const previewMessage = document.querySelector("#preview-message");
+      const builderPreview = document.querySelector("#builder-preview");
+      const builderPreviewLink = document.querySelector("#builder-preview-link");
+      const builderPreviewMessage = document.querySelector("#builder-preview-message");
+      const builderModeLabel = document.querySelector("#builder-mode-label");
       const markdown = document.querySelector("#markdown");
       const copyButton = document.querySelector("#copy");
       const copyStatus = document.querySelector("#copy-status");
@@ -909,8 +933,18 @@
           ? `${window.location.origin}/api/play?${playQuery}`
           : `${window.location.origin}/api/play`;
 
+        const previewSrc = `/api?${parameters}`;
+        const playHref = playQuery ? `/api/play?${playQuery}` : "/api/play";
+
         previewMessage.hidden = true;
-        preview.src = `/api?${parameters}`;
+        builderPreviewMessage.hidden = true;
+        preview.src = previewSrc;
+        builderPreview.src = previewSrc;
+        previewLink.href = playHref;
+        builderPreviewLink.href = playHref;
+        builderModeLabel.textContent = parameters.has("playlist")
+          ? "Public Playlist"
+          : "Now / Recently Played";
         markdown.textContent = `[![Spotify](${endpoint})](${playUrl})`;
         updatePresetState(parameters);
 
@@ -978,6 +1012,14 @@
 
       preview.addEventListener("error", () => {
         previewMessage.hidden = false;
+      });
+
+      builderPreview.addEventListener("load", () => {
+        builderPreviewMessage.hidden = true;
+      });
+
+      builderPreview.addEventListener("error", () => {
+        builderPreviewMessage.hidden = false;
       });
 
       copyButton.addEventListener("click", async () => {
