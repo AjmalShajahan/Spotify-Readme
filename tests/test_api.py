@@ -541,3 +541,121 @@ def test_play_with_playlist_param_redirects_to_selected_track(client, monkeypatc
     play_resp = client.get("/api/play?playlist=37i9dQZF1DXcBWIGoYBM5M")
     assert play_resp.status_code == 302
     assert play_resp.headers["Location"] == "https://open.spotify.com/track/p1"
+
+
+def test_fetch_playlist_tracks_handles_null_uri_and_empty_tracklist(monkeypatch):
+    payload_with_null_uri = {
+        "props": {
+            "pageProps": {
+                "state": {
+                    "data": {
+                        "entity": {
+                            "trackList": [
+                                {"uri": None, "title": "Bad"},
+                                {"uri": "spotify:track:ok1", "title": "Good", "subtitle": None},
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    class NullUriResp:
+        text = f'<script id="__NEXT_DATA__">{index.json.dumps(payload_with_null_uri)}</script>'
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(index, "_playlist_cache", {})
+    monkeypatch.setattr(index.requests, "get", lambda *a, **kw: NullUriResp())
+    tracks, _cover = index.fetch_playlist_tracks("pl_null")
+    assert [t["id"] for t in tracks] == ["ok1"]
+
+    empty_payload = {"props": {"pageProps": {"state": {"data": {"entity": {"trackList": []}}}}}}
+
+    class EmptyResp:
+        text = f'<script id="__NEXT_DATA__">{index.json.dumps(empty_payload)}</script>'
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(index.requests, "get", lambda *a, **kw: EmptyResp())
+    with pytest.raises(index.SpotifyAPIError):
+        index.fetch_playlist_tracks("pl_empty")
+    assert "pl_empty" not in index._playlist_cache
+
+
+def test_playlist_falls_back_to_static_json_on_embed_failure(monkeypatch, tmp_path):
+    static_file = tmp_path / "playlist.json"
+    static_file.write_text(
+        '[{"id": "s1", "name": "Static Track", "artists": "Static Artist"}]',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PLAYLIST_FILE", str(static_file))
+    monkeypatch.setattr(
+        index,
+        "fetch_playlist_tracks",
+        lambda pid: (_ for _ in ()).throw(index.SpotifyAPIError("embed down")),
+    )
+
+    track, status = index.get_playlist_playback("37i9dQZF1DXcBWIGoYBM5M", include_cover=False)
+    assert status == "Playlist"
+    assert track["id"] == "s1"
+
+
+def test_fallback_playlist_used_when_not_playing(client, monkeypatch):
+    monkeypatch.setenv("FALLBACK_PLAYLIST_ID", "37i9dQZF1DXcBWIGoYBM5M")
+    monkeypatch.setattr(index, "get_playback", lambda: (None, "Not Playing"))
+    monkeypatch.setattr(
+        index,
+        "fetch_playlist_tracks",
+        lambda pid: (
+            [
+                {
+                    "id": "np1",
+                    "uri": "spotify:track:np1",
+                    "name": "Idle Fallback",
+                    "artists": [{"name": "Artist"}],
+                    "album": {"images": [{"url": "https://img/np.jpg"}]},
+                }
+            ],
+            None,
+        ),
+    )
+    monkeypatch.setattr(index, "load_image_base64", lambda url: "imgb64")
+
+    resp = client.get("/api")
+    assert resp.status_code == 200
+    assert "Idle Fallback" in resp.get_data(as_text=True)
+
+
+def test_invalid_playlist_param_rejected_safely_on_routes(client, monkeypatch):
+    monkeypatch.setattr(
+        index.requests,
+        "get",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("no outbound HTTP")),
+    )
+    svg_resp = client.get("/api?playlist=not-valid!!")
+    assert svg_resp.status_code == 200
+    assert "Unavailable" in svg_resp.get_data(as_text=True)
+
+    play_resp = client.get("/api/play?playlist=")
+    assert play_resp.status_code == 302
+    assert play_resp.headers["Location"] == "https://open.spotify.com/"
+
+
+def test_svg_and_play_stay_in_sync_for_multitrack_playlist(client, monkeypatch):
+    tracks = [
+        {"id": "t0", "uri": "spotify:track:t0", "name": "Zero", "artists": [{"name": "A"}], "album": {"images": [{"url": "https://img/0"}]}},
+        {"id": "t1", "uri": "spotify:track:t1", "name": "One", "artists": [{"name": "A"}], "album": {"images": [{"url": "https://img/1"}]}},
+    ]
+    monkeypatch.setattr(index, "fetch_playlist_tracks", lambda pid: (tracks, None))
+    monkeypatch.setattr(index, "load_image_base64", lambda url: "imgb64")
+    monkeypatch.setattr(index, "time", lambda: 350.0)
+
+    svg_resp = client.get("/api?playlist=37i9dQZF1DXcBWIGoYBM5M")
+    play_resp = client.get("/api/play?playlist=37i9dQZF1DXcBWIGoYBM5M")
+
+    assert "One" in svg_resp.get_data(as_text=True)
+    assert play_resp.headers["Location"] == "https://open.spotify.com/track/t1"

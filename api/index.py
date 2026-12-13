@@ -163,37 +163,54 @@ def fetch_playlist_tracks(playlist_id):
     except (ValueError, requests.exceptions.RequestException) as error:
         raise SpotifyAPIError("Unable to fetch Spotify embed playlist") from error
 
-    entity = (
-        payload.get("props", {})
-        .get("pageProps", {})
-        .get("state", {})
-        .get("data", {})
-        .get("entity", {})
-    )
-    sources = (entity.get("coverArt") or {}).get("sources") or []
-    cover_url = sources[0].get("url") if sources and isinstance(sources[0], dict) else None
+    if not isinstance(payload, dict):
+        raise SpotifyAPIError("Invalid Spotify embed payload")
 
+    entity = payload
+    for key in ("props", "pageProps", "state", "data", "entity"):
+        entity = entity.get(key) if isinstance(entity, dict) else None
+    if not isinstance(entity, dict):
+        raise SpotifyAPIError("Missing Spotify embed playlist entity")
+
+    cover_art = entity.get("coverArt")
+    sources = cover_art.get("sources") if isinstance(cover_art, dict) else None
+    cover_url = (
+        sources[0].get("url")
+        if isinstance(sources, list) and sources and isinstance(sources[0], dict)
+        else None
+    )
+
+    track_list = entity.get("trackList")
     tracks = []
-    for item in entity.get("trackList") or []:
-        if not isinstance(item, dict):
-            continue
-        uri = item.get("uri", "")
-        if not uri.startswith("spotify:track:"):
-            continue
-        track_id = uri.split(":")[-1]
-        title = item.get("title")
-        if not track_id or not title:
-            continue
-        subtitle = (item.get("subtitle") or "").replace("\u00a0", " ").strip()
-        tracks.append(
-            {
-                "id": track_id,
-                "uri": uri,
-                "name": title,
-                "artists": [{"name": subtitle}] if subtitle else [],
-                "album": {"images": []},
-            }
-        )
+    if isinstance(track_list, list):
+        for item in track_list:
+            if not isinstance(item, dict):
+                continue
+            uri = item.get("uri")
+            if not isinstance(uri, str) or not uri.startswith("spotify:track:"):
+                continue
+            track_id = uri.split(":")[-1]
+            title = item.get("title")
+            if not track_id or not isinstance(title, str) or not title:
+                continue
+            raw_subtitle = item.get("subtitle")
+            subtitle = (
+                raw_subtitle.replace("\u00a0", " ").strip()
+                if isinstance(raw_subtitle, str)
+                else ""
+            )
+            tracks.append(
+                {
+                    "id": track_id,
+                    "uri": uri,
+                    "name": title,
+                    "artists": [{"name": subtitle}] if subtitle else [],
+                    "album": {"images": []},
+                }
+            )
+
+    if not tracks:
+        raise SpotifyAPIError("No tracks found in Spotify embed playlist")
 
     _playlist_cache[playlist_id] = (
         monotonic() + PLAYLIST_CACHE_TTL_SECONDS,
