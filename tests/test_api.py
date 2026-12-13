@@ -309,3 +309,53 @@ def test_parse_boolean(value, expected):
 )
 def test_normalize_theme(theme, expected):
     assert index.normalize_theme(theme) == expected
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("37i9dQZF1DXcBWIGoYBM5M", "37i9dQZF1DXcBWIGoYBM5M"),
+        ("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "37i9dQZF1DXcBWIGoYBM5M"),
+        (
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc123",
+            "37i9dQZF1DXcBWIGoYBM5M",
+        ),
+        (
+            "https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            "37i9dQZF1DXcBWIGoYBM5M",
+        ),
+        ("", None),
+        (None, None),
+        ("https://open.spotify.com/track/0KZi2EIPlUGzm75Mcp9MGo", None),
+        ("not valid!!", None),
+    ],
+)
+def test_extract_playlist_id(raw, expected):
+    assert index.extract_playlist_id(raw) == expected
+
+
+def test_load_static_playlist_reads_valid_tracks(tmp_path):
+    playlist_file = tmp_path / "playlist.json"
+    playlist_file.write_text(
+        '[{"id": "t1", "name": "Song One", "artists": "Artist A", "image_url": "https://img/1.jpg"}]',
+        encoding="utf-8",
+    )
+
+    tracks, cover = index.load_static_playlist(str(playlist_file))
+    assert cover is None
+    assert tracks == [
+        {
+            "id": "t1",
+            "uri": "spotify:track:t1",
+            "name": "Song One",
+            "artists": [{"name": "Artist A"}],
+            "album": {"images": [{"url": "https://img/1.jpg"}]},
+        }
+    ]
+
+
+def test_load_static_playlist_handles_missing_or_invalid_file(tmp_path):
+    assert index.load_static_playlist(str(tmp_path / "missing.json")) == ([], None)
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not-json", encoding="utf-8")
+    assert index.load_static_playlist(str(bad)) == ([], None)

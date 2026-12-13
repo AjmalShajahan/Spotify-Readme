@@ -1,13 +1,19 @@
+import json
+import re
 import requests
 from base64 import b64encode
 from dotenv import find_dotenv, load_dotenv
 from flask import Flask, Response, jsonify, redirect, render_template, request
 from os import getenv
-from random import randint
-from time import monotonic
+from pathlib import Path
+from random import choice, randint
+from time import monotonic, time
 
 REQUEST_TIMEOUT = (3.05, 10)
 TOKEN_EXPIRY_BUFFER_SECONDS = 30
+PLAYLIST_ID_PATTERN = re.compile(
+    r"^(?:spotify:playlist:|https?://open\.spotify\.com/(?:embed/)?playlist/)?([A-Za-z0-9]{15,30})(?:[/?#].*)?$"
+)
 
 _access_token = None
 _access_token_expires_at = 0.0
@@ -75,6 +81,60 @@ def normalize_theme(theme):
     if theme == "catppuccin":
         return "catppuccin-mocha"
     return theme if theme in SUPPORTED_THEMES else "light"
+
+
+def extract_playlist_id(value):
+    """Extract a Spotify playlist ID from a bare ID, URI, or URL."""
+    if not isinstance(value, str):
+        return None
+    match = PLAYLIST_ID_PATTERN.match(value.strip())
+    return match.group(1) if match else None
+
+
+def load_static_playlist(path=None):
+    """Load tracks from a local JSON file, returning ([], None) if unavailable."""
+    target = Path(path or getenv("PLAYLIST_FILE") or "playlist.json")
+    if not target.is_file():
+        return [], None
+
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], None
+
+    if not isinstance(raw, list):
+        return [], None
+
+    tracks = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        track_id = entry.get("id")
+        name = entry.get("name")
+        if not track_id or not name:
+            continue
+
+        raw_artists = entry.get("artists", "")
+        if isinstance(raw_artists, list):
+            artists = [
+                a if isinstance(a, dict) else {"name": str(a)} for a in raw_artists
+            ]
+        elif isinstance(raw_artists, str) and raw_artists.strip():
+            artists = [{"name": raw_artists.strip()}]
+        else:
+            artists = []
+
+        image_url = entry.get("image_url")
+        tracks.append(
+            {
+                "id": track_id,
+                "uri": entry.get("uri") or f"spotify:track:{track_id}",
+                "name": name,
+                "artists": artists,
+                "album": {"images": [{"url": image_url}] if image_url else []},
+            }
+        )
+    return tracks, None
 
 
 def get_token():
