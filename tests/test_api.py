@@ -359,3 +359,87 @@ def test_load_static_playlist_handles_missing_or_invalid_file(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not-json", encoding="utf-8")
     assert index.load_static_playlist(str(bad)) == ([], None)
+
+
+def test_fetch_playlist_tracks_parses_next_data_and_caches(monkeypatch):
+    payload = {
+        "props": {
+            "pageProps": {
+                "state": {
+                    "data": {
+                        "entity": {
+                            "coverArt": {"sources": [{"url": "https://img/playlist.jpg"}]},
+                            "trackList": [
+                                {
+                                    "uri": "spotify:track:track1",
+                                    "title": "Song One",
+                                    "subtitle": "Artist One,\u00a0Artist Two",
+                                },
+                                {
+                                    "uri": "spotify:episode:ep1",
+                                    "title": "Skip Episode",
+                                    "subtitle": "Host",
+                                },
+                            ],
+                        }
+                    }
+                }
+            }
+        }
+    }
+    html = f'<html><script id="__NEXT_DATA__" type="application/json">{index.json.dumps(payload)}</script></html>'
+    calls = []
+
+    class FakeResponse:
+        text = html
+
+        def raise_for_status(self):
+            return None
+
+    def fake_get(url, headers=None, timeout=None):
+        calls.append(url)
+        return FakeResponse()
+
+    monkeypatch.setattr(index, "_playlist_cache", {})
+    monkeypatch.setattr(index.requests, "get", fake_get)
+
+    tracks, cover = index.fetch_playlist_tracks("pl123")
+    assert cover == "https://img/playlist.jpg"
+    assert tracks == [
+        {
+            "id": "track1",
+            "uri": "spotify:track:track1",
+            "name": "Song One",
+            "artists": [{"name": "Artist One, Artist Two"}],
+            "album": {"images": []},
+        }
+    ]
+
+    tracks2, cover2 = index.fetch_playlist_tracks("pl123")
+    assert tracks2 == tracks
+    assert cover2 == cover
+    assert len(calls) == 1
+
+
+def test_fetch_track_cover_url_uses_oembed_and_falls_back(monkeypatch):
+    class GoodResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"thumbnail_url": "https://img/track.jpg"}
+
+    monkeypatch.setattr(index.requests, "get", lambda *a, **kw: GoodResponse())
+    assert (
+        index.fetch_track_cover_url("track1", "https://img/playlist.jpg")
+        == "https://img/track.jpg"
+    )
+
+    def fail_get(*a, **kw):
+        raise index.requests.exceptions.RequestException("boom")
+
+    monkeypatch.setattr(index.requests, "get", fail_get)
+    assert (
+        index.fetch_track_cover_url("track1", "https://img/playlist.jpg")
+        == "https://img/playlist.jpg"
+    )

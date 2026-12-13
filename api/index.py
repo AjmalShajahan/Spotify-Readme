@@ -17,6 +17,11 @@ PLAYLIST_ID_PATTERN = re.compile(
 
 _access_token = None
 _access_token_expires_at = 0.0
+_playlist_cache = {}
+PLAYLIST_CACHE_TTL_SECONDS = 300
+NEXT_DATA_PATTERN = re.compile(
+    r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.DOTALL
+)
 
 # Load environment variables
 load_dotenv(find_dotenv())
@@ -135,6 +140,81 @@ def load_static_playlist(path=None):
             }
         )
     return tracks, None
+
+
+def fetch_playlist_tracks(playlist_id):
+    """Fetch public playlist tracks from Spotify's embed page without API keys."""
+    cached = _playlist_cache.get(playlist_id)
+    if cached and monotonic() < cached[0]:
+        return cached[1], cached[2]
+
+    try:
+        response = requests.get(
+            f"https://open.spotify.com/embed/playlist/{playlist_id}",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        response.raise_for_status()
+        match = NEXT_DATA_PATTERN.search(response.text)
+        if not match:
+            raise SpotifyAPIError("Missing embed playlist payload")
+        payload = json.loads(match.group(1))
+    except (ValueError, requests.exceptions.RequestException) as error:
+        raise SpotifyAPIError("Unable to fetch Spotify embed playlist") from error
+
+    entity = (
+        payload.get("props", {})
+        .get("pageProps", {})
+        .get("state", {})
+        .get("data", {})
+        .get("entity", {})
+    )
+    sources = (entity.get("coverArt") or {}).get("sources") or []
+    cover_url = sources[0].get("url") if sources and isinstance(sources[0], dict) else None
+
+    tracks = []
+    for item in entity.get("trackList") or []:
+        if not isinstance(item, dict):
+            continue
+        uri = item.get("uri", "")
+        if not uri.startswith("spotify:track:"):
+            continue
+        track_id = uri.split(":")[-1]
+        title = item.get("title")
+        if not track_id or not title:
+            continue
+        subtitle = (item.get("subtitle") or "").replace("\u00a0", " ").strip()
+        tracks.append(
+            {
+                "id": track_id,
+                "uri": uri,
+                "name": title,
+                "artists": [{"name": subtitle}] if subtitle else [],
+                "album": {"images": []},
+            }
+        )
+
+    _playlist_cache[playlist_id] = (
+        monotonic() + PLAYLIST_CACHE_TTL_SECONDS,
+        tracks,
+        cover_url,
+    )
+    return tracks, cover_url
+
+
+def fetch_track_cover_url(track_id, fallback_cover_url=None):
+    """Fetch a track's album cover URL via Spotify's public oEmbed endpoint."""
+    try:
+        response = requests.get(
+            f"https://open.spotify.com/oembed?url=https://open.spotify.com/track/{track_id}",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        return payload.get("thumbnail_url") or fallback_cover_url
+    except (ValueError, requests.exceptions.RequestException):
+        return fallback_cover_url
 
 
 def get_token():
