@@ -12,13 +12,14 @@ from time import monotonic, time
 REQUEST_TIMEOUT = (3.05, 10)
 TOKEN_EXPIRY_BUFFER_SECONDS = 30
 PLAYLIST_ID_PATTERN = re.compile(
-    r"^(?:spotify:playlist:|https?://open\.spotify\.com/(?:embed/)?playlist/)?([A-Za-z0-9]{15,30})(?:[/?#].*)?$"
+    r"^(?:([A-Za-z0-9]{15,30})|spotify:playlist:([A-Za-z0-9]{15,30})|https?://open\.spotify\.com/(?:intl-[A-Za-z-]+/)?(?:embed/)?playlist/([A-Za-z0-9]{15,30})(?:[/?#].*)?)$"
 )
 
 _access_token = None
 _access_token_expires_at = 0.0
 _playlist_cache = {}
 PLAYLIST_CACHE_TTL_SECONDS = 300
+PLAYLIST_CACHE_MAX_ENTRIES = 128
 PLAYLIST_ROTATE_SECONDS = 300
 NEXT_DATA_PATTERN = re.compile(
     r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.DOTALL
@@ -94,7 +95,7 @@ def extract_playlist_id(value):
     if not isinstance(value, str):
         return None
     match = PLAYLIST_ID_PATTERN.match(value.strip())
-    return match.group(1) if match else None
+    return next((group for group in match.groups() if group), None) if match else None
 
 
 def load_static_playlist(path=None):
@@ -212,8 +213,15 @@ def fetch_playlist_tracks(playlist_id):
     if not tracks:
         raise SpotifyAPIError("No tracks found in Spotify embed playlist")
 
+    now = monotonic()
+    expired = [key for key, (exp, _, _) in _playlist_cache.items() if now >= exp]
+    for key in expired:
+        _playlist_cache.pop(key, None)
+    while len(_playlist_cache) >= PLAYLIST_CACHE_MAX_ENTRIES:
+        _playlist_cache.pop(next(iter(_playlist_cache)), None)
+
     _playlist_cache[playlist_id] = (
-        monotonic() + PLAYLIST_CACHE_TTL_SECONDS,
+        now + PLAYLIST_CACHE_TTL_SECONDS,
         tracks,
         cover_url,
     )

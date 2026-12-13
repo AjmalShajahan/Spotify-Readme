@@ -324,9 +324,14 @@ def test_normalize_theme(theme, expected):
             "https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M",
             "37i9dQZF1DXcBWIGoYBM5M",
         ),
+        (
+            "https://open.spotify.com/intl-en/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc",
+            "37i9dQZF1DXcBWIGoYBM5M",
+        ),
         ("", None),
         (None, None),
         ("https://open.spotify.com/track/0KZi2EIPlUGzm75Mcp9MGo", None),
+        ("37i9dQZF1DXcBWIGoYBM5M/bad/path", None),
         ("not valid!!", None),
     ],
 )
@@ -659,3 +664,37 @@ def test_svg_and_play_stay_in_sync_for_multitrack_playlist(client, monkeypatch):
 
     assert "One" in svg_resp.get_data(as_text=True)
     assert play_resp.headers["Location"] == "https://open.spotify.com/track/t1"
+
+
+def test_playlist_cache_evicts_expired_and_caps_size(monkeypatch):
+    payload = {
+        "props": {
+            "pageProps": {
+                "state": {
+                    "data": {
+                        "entity": {
+                            "trackList": [
+                                {"uri": "spotify:track:t1", "title": "Song", "subtitle": "Artist"}
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    class FakeResp:
+        text = f'<script id="__NEXT_DATA__">{index.json.dumps(payload)}</script>'
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(index.requests, "get", lambda *a, **kw: FakeResp())
+    cache = {f"old{i}": (0.0, [], None) for i in range(index.PLAYLIST_CACHE_MAX_ENTRIES)}
+    cache["fresh"] = (index.monotonic() + 1000, [], None)
+    monkeypatch.setattr(index, "_playlist_cache", cache)
+
+    index.fetch_playlist_tracks("new_pl")
+    assert "fresh" in index._playlist_cache
+    assert "new_pl" in index._playlist_cache
+    assert len(index._playlist_cache) <= index.PLAYLIST_CACHE_MAX_ENTRIES
