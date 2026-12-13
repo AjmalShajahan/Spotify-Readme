@@ -443,3 +443,101 @@ def test_fetch_track_cover_url_uses_oembed_and_falls_back(monkeypatch):
         index.fetch_track_cover_url("track1", "https://img/playlist.jpg")
         == "https://img/playlist.jpg"
     )
+
+
+def test_select_playlist_track_is_deterministic_within_window():
+    tracks = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+    assert index.select_playlist_track(tracks, shuffle=False, now=100.0) == {"id": "a"}
+    assert index.select_playlist_track(tracks, shuffle=False, now=299.0) == {"id": "a"}
+    assert index.select_playlist_track(tracks, shuffle=False, now=300.0) == {"id": "b"}
+
+
+def test_explicit_playlist_param_skips_oauth_and_renders_svg(client, monkeypatch):
+    monkeypatch.setattr(
+        index,
+        "get_token",
+        lambda: (_ for _ in ()).throw(AssertionError("get_token should not be called")),
+    )
+    monkeypatch.setattr(
+        index,
+        "fetch_playlist_tracks",
+        lambda pid: (
+            [
+                {
+                    "id": "t1",
+                    "uri": "spotify:track:t1",
+                    "name": "Playlist Track",
+                    "artists": [{"name": "Artist One"}],
+                    "album": {"images": []},
+                }
+            ],
+            "https://img/pl.jpg",
+        ),
+    )
+    monkeypatch.setattr(index, "fetch_track_cover_url", lambda tid, fb=None: None)
+    monkeypatch.setattr(index, "load_image_base64", lambda url: "imgb64")
+
+    response = client.get(
+        "/api?playlist=https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
+    )
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "Playlist Track" in body
+    assert '<span class="status">Playlist</span>' in body
+
+
+def test_fallback_playlist_used_when_live_api_unavailable(client, monkeypatch):
+    monkeypatch.setenv("FALLBACK_PLAYLIST_ID", "37i9dQZF1DXcBWIGoYBM5M")
+    monkeypatch.setattr(
+        index,
+        "get_playback",
+        lambda: (_ for _ in ()).throw(index.SpotifyAPIError("no creds")),
+    )
+    monkeypatch.setattr(
+        index,
+        "fetch_playlist_tracks",
+        lambda pid: (
+            [
+                {
+                    "id": "fb1",
+                    "uri": "spotify:track:fb1",
+                    "name": "Fallback Song",
+                    "artists": [{"name": "Fallback Artist"}],
+                    "album": {"images": [{"url": "https://img/fb.jpg"}]},
+                }
+            ],
+            None,
+        ),
+    )
+    monkeypatch.setattr(index, "load_image_base64", lambda url: "imgb64")
+
+    response = client.get("/api")
+    assert response.status_code == 200
+    assert "Fallback Song" in response.get_data(as_text=True)
+
+    play_resp = client.get("/api/play")
+    assert play_resp.status_code == 302
+    assert play_resp.headers["Location"] == "https://open.spotify.com/track/fb1"
+
+
+def test_play_with_playlist_param_redirects_to_selected_track(client, monkeypatch):
+    monkeypatch.setattr(
+        index,
+        "fetch_playlist_tracks",
+        lambda pid: (
+            [
+                {
+                    "id": "p1",
+                    "uri": "spotify:track:p1",
+                    "name": "Play Track",
+                    "artists": [{"name": "Artist"}],
+                    "album": {"images": []},
+                }
+            ],
+            None,
+        ),
+    )
+
+    play_resp = client.get("/api/play?playlist=37i9dQZF1DXcBWIGoYBM5M")
+    assert play_resp.status_code == 302
+    assert play_resp.headers["Location"] == "https://open.spotify.com/track/p1"

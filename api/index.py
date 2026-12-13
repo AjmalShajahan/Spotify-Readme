@@ -19,6 +19,7 @@ _access_token = None
 _access_token_expires_at = 0.0
 _playlist_cache = {}
 PLAYLIST_CACHE_TTL_SECONDS = 300
+PLAYLIST_ROTATE_SECONDS = 300
 NEXT_DATA_PATTERN = re.compile(
     r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.DOTALL
 )
@@ -299,9 +300,72 @@ def get_playback():
 
 
 def get_playback_track():
-    """Return only the current or most recently played track."""
-    track, _status = get_playback()
+    """Return only the current, most recently played, or fallback track."""
+    track, _status = resolve_playback(include_cover=False)
     return track
+
+
+def select_playlist_track(tracks, shuffle=False, now=None):
+    """Select one track from a playlist using time-bucketed rotation or shuffle."""
+    if not tracks:
+        return None
+    if shuffle:
+        return choice(tracks)
+    timestamp = time() if now is None else now
+    index = int(timestamp // PLAYLIST_ROTATE_SECONDS) % len(tracks)
+    return tracks[index]
+
+
+def get_playlist_playback(playlist_id, shuffle=False, include_cover=True):
+    """Fetch and select a track from a public playlist or static JSON fallback."""
+    tracks = []
+    cover_url = None
+    if playlist_id:
+        try:
+            tracks, cover_url = fetch_playlist_tracks(playlist_id)
+        except SpotifyAPIError:
+            tracks, cover_url = load_static_playlist()
+    else:
+        tracks, cover_url = load_static_playlist()
+
+    track = select_playlist_track(tracks, shuffle=shuffle)
+    if not track:
+        return None, "Not Playing"
+
+    selected = dict(track)
+    if include_cover and not selected.get("album", {}).get("images"):
+        image_url = fetch_track_cover_url(selected["id"], cover_url)
+        selected["album"] = {"images": [{"url": image_url}] if image_url else []}
+    return selected, "Playlist"
+
+
+def resolve_playback(playlist_param=None, shuffle=False, include_cover=True):
+    """Resolve playback from explicit playlist, live API, or configured fallback."""
+    if playlist_param is not None:
+        playlist_id = extract_playlist_id(playlist_param)
+        if not playlist_id:
+            return None, "Unavailable"
+        return get_playlist_playback(
+            playlist_id, shuffle=shuffle, include_cover=include_cover
+        )
+
+    try:
+        item, status = get_playback()
+        if item:
+            return item, status
+        api_status = status
+    except SpotifyAPIError:
+        api_status = "Unavailable"
+
+    fallback_id = extract_playlist_id(getenv("FALLBACK_PLAYLIST_ID"))
+    if fallback_id or Path(getenv("PLAYLIST_FILE") or "playlist.json").is_file():
+        item, playlist_status = get_playlist_playback(
+            fallback_id, shuffle=shuffle, include_cover=include_cover
+        )
+        if item:
+            return item, playlist_status
+
+    return None, api_status
 
 
 def format_artists(item):
@@ -362,14 +426,10 @@ def get_scan_code(spotify_uri):
     )
 
 
-def make_svg(spin, scan, theme, rainbow):
+def make_svg(spin, scan, theme, rainbow, playlist=None, shuffle=False):
     """Render the HTML template with variables"""
     theme = normalize_theme(theme)
-    try:
-        item, playback_status = get_playback()
-    except SpotifyAPIError:
-        item = None
-        playback_status = "Unavailable"
+    item, playback_status = resolve_playback(playlist_param=playlist, shuffle=shuffle)
 
     palette = CATPPUCCIN_THEMES.get(theme)
     bar_color = palette["bar"] if palette else "#24D255"
@@ -461,15 +521,20 @@ def ready():
 @app.route("/", defaults={"path": ""})
 @app.route("/<path:path>")
 def catch_all(path):
-    resp = Response(
-        make_svg(
-            parse_boolean(request.args.get("spin")),
-            parse_boolean(request.args.get("scan")),
-            request.args.get("theme"),
-            parse_boolean(request.args.get("rainbow")),
-        ),
-        mimetype="image/svg+xml",
+    playlist = request.args.get("playlist")
+    shuffle = parse_boolean(request.args.get("shuffle"))
+    args = (
+        parse_boolean(request.args.get("spin")),
+        parse_boolean(request.args.get("scan")),
+        request.args.get("theme"),
+        parse_boolean(request.args.get("rainbow")),
     )
+    svg = (
+        make_svg(*args, playlist=playlist, shuffle=shuffle)
+        if playlist is not None or shuffle
+        else make_svg(*args)
+    )
+    resp = Response(svg, mimetype="image/svg+xml")
     resp.headers["Cache-Control"] = (
         "public, max-age=0, s-maxage=5, stale-while-revalidate=25"
     )
@@ -480,8 +545,15 @@ def catch_all(path):
 @app.route("/play")
 @app.route("/api/play")
 def play():
+    playlist = request.args.get("playlist")
+    shuffle = parse_boolean(request.args.get("shuffle"))
     try:
-        item = get_playback_track()
+        if playlist is not None:
+            item, _status = resolve_playback(
+                playlist_param=playlist, shuffle=shuffle, include_cover=False
+            )
+        else:
+            item = get_playback_track()
     except SpotifyAPIError:
         item = None
     if not item:
